@@ -627,8 +627,12 @@ impl WsResultMsgData {
 /// Event message categories.
 ///
 /// Variants will be serialized in `SCREAMING_SNAKE_CASE`.
+///
+/// The API defines the category as an open string: a category this version does not know is
+/// read as [`EventCategory::Unknown`], so that the message can still be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum EventCategory {
     /// Device specific events like integration driver status changes
     Device,
@@ -638,11 +642,28 @@ pub enum EventCategory {
     Remote,
     /// UI change events
     Ui,
+    /// A category this version does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_event_category_is_read() {
+        let msg: WsMessage = serde_json::from_value(serde_json::json!({
+            "kind": "event", "msg": "exit_standby", "cat": "SOMETHING_NEW"
+        }))
+        .unwrap();
+        assert_eq!(msg.cat, Some(EventCategory::Unknown));
+        let msg: WsMessage = serde_json::from_value(serde_json::json!({
+            "kind": "event", "msg": "entity_change", "cat": "ENTITY"
+        }))
+        .unwrap();
+        assert_eq!(msg.cat, Some(EventCategory::Entity));
+    }
 
     #[test]
     fn request_to_message_conversion() {
