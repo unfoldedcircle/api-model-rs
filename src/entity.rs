@@ -231,6 +231,12 @@ pub enum CoverDeviceClass {
     Garage,
     /// Sun shades which can be opened to protect an area from the sun.
     Shade,
+    /// Controllable door which can be opened and closed.
+    Door,
+    /// Controllable gate which can be opened and closed.
+    Gate,
+    /// A window which can be opened, closed, or tilted.
+    Window,
 }
 
 /// Cover entity attributes.
