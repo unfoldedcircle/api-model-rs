@@ -75,7 +75,7 @@ pub struct Number {
     /// Optional validation: maximum allowed value (inclusive).
     pub max: Option<IntOrFloat>,
     /// Optional validation: allowed step increment between values. Might also be used in the UI for input helpers.
-    pub steps: Option<i32>,
+    pub steps: Option<IntOrFloat>,
     /// Number of decimal places. None or 0 = integer value.
     pub decimals: Option<u8>,
     /// Language-specific unit text. Displayed following the input field.
@@ -180,4 +180,18 @@ pub struct DropdownItem {
 pub struct Label {
     /// Static text to display next to the label
     pub value: HashMap<String, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn number_steps_can_be_fractional() {
+        let number: Number =
+            serde_json::from_str(r#"{ "value": 1.5, "steps": 0.5, "decimals": 1 }"#).unwrap();
+        assert!(matches!(number.steps, Some(IntOrFloat::Float(steps)) if steps == 0.5));
+        let number: Number = serde_json::from_str(r#"{ "value": 2, "steps": 2 }"#).unwrap();
+        assert!(matches!(number.steps, Some(IntOrFloat::Int(2))));
+    }
 }
