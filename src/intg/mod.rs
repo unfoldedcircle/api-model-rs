@@ -138,7 +138,10 @@ pub struct DriverSetupChange {
 }
 
 /// Message data payload of `set_driver_user_data`
-#[derive(Clone, Debug, Serialize, Deserialize)]
+///
+/// Fields other than `input_values` and `confirm` are ignored when reading, so that a newer
+/// sender may add fields.
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IntegrationSetup {
     /// User provided input values of a settings page.
@@ -150,6 +153,25 @@ pub enum IntegrationSetup {
     /// Attention: value is always true!
     /// If the user didn't confirm the setup settings page, the setup flow is aborted.
     Confirm(bool),
+}
+
+impl<'de> Deserialize<'de> for IntegrationSetup {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// The known fields; serde ignores the others.
+        #[derive(Deserialize)]
+        struct Fields {
+            input_values: Option<HashMap<String, String>>,
+            confirm: Option<bool>,
+        }
+        let fields = Fields::deserialize(deserializer)?;
+        match (fields.input_values, fields.confirm) {
+            (Some(values), _) => Ok(Self::InputValues(values)),
+            (None, Some(confirm)) => Ok(Self::Confirm(confirm)),
+            (None, None) => Err(serde::de::Error::custom(
+                "expected `input_values` or `confirm`",
+            )),
+        }
+    }
 }
 
 /// Integration driver model.
@@ -497,4 +519,30 @@ pub enum IntegrationState {
     Reconnecting,
     Active,
     Error,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn setup_data_ignores_unknown_fields() {
+        let data: IntegrationSetup =
+            serde_json::from_value(json!({ "input_values": { "pin": "1234" }, "new": 1 })).unwrap();
+        assert!(matches!(data, IntegrationSetup::InputValues(v) if v["pin"] == "1234"));
+        let data: IntegrationSetup =
+            serde_json::from_value(json!({ "confirm": true, "new": 1 })).unwrap();
+        assert!(matches!(data, IntegrationSetup::Confirm(true)));
+        assert!(serde_json::from_value::<IntegrationSetup>(json!({ "new": 1 })).is_err());
+    }
+
+    #[test]
+    fn setup_data_is_written_as_before() {
+        let data = IntegrationSetup::Confirm(true);
+        assert_eq!(
+            serde_json::to_value(data).unwrap(),
+            json!({ "confirm": true })
+        );
+    }
 }
