@@ -29,6 +29,7 @@ pub const DEF_VOICE_SAMPLE_RATE: u32 = 16000;
 #[strum(serialize_all = "snake_case")]
 #[cfg_attr(feature = "sqlx", derive(sqlx::Type))]
 #[cfg_attr(feature = "sqlx", sqlx(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum EntityType {
     Button,
     Switch,
