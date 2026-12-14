@@ -1712,6 +1712,13 @@ impl<'de> Deserialize<'de> for WebviewUserAgent {
 /// [WebviewButton::Yellow] and [WebviewButton::Blue] are only on the Remote Two,
 /// [WebviewButton::Record], [WebviewButton::Stop] and [WebviewButton::Menu] only on the Remote 3.
 /// The buttons in [WEBVIEW_FIXED_BUTTONS] can't be changed.
+///
+/// [WebviewButton::Home] closes the web view and shows the home screen by default
+/// ([WebviewButtonFunction::Home]). It can have another action, e.g. the key
+/// [WebviewButtonKey::BrowserHome] for a page which handles HOME itself, but not
+/// [WebviewButtonAction::Pass]. A long press of HOME always closes the web view, whatever its
+/// action. With another action than [WebviewButtonFunction::Home], a short press of HOME acts when
+/// HOME is released, and a held HOME doesn't repeat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[derive(AsRefStr, Display, EnumString, VariantNames)] // strum_macros
@@ -1738,11 +1745,13 @@ pub enum WebviewButton {
     Green,
     Yellow,
     Blue,
+    /// HOME: [WebviewButtonAction::Pass] isn't allowed. Requires Remote firmware 2.15.0 or newer.
+    Home,
 }
 
-/// Physical buttons with a fixed function in the web view, which can't be changed: `HOME` always
-/// closes the web view, `POWER` and `VOICE` keep their normal function.
-pub const WEBVIEW_FIXED_BUTTONS: [&str; 3] = ["HOME", "POWER", "VOICE"];
+/// Physical buttons with a fixed function in the web view, which can't be changed: `POWER` and
+/// `VOICE` keep their normal function.
+pub const WEBVIEW_FIXED_BUTTONS: [&str; 2] = ["POWER", "VOICE"];
 
 /// Action of a physical button in the fullscreen web view.
 ///
@@ -1846,6 +1855,10 @@ pub enum WebviewButtonFunction {
     Stop,
     /// Close the web view and return to the previous screen.
     Close,
+    /// Close the web view, together with the activity screen or other screen below it, and show
+    /// the home screen. The default action of [WebviewButton::Home]. Requires Remote firmware
+    /// 2.15.0 or newer.
+    Home,
     /// Show or hide the navigation controls. The change isn't saved to the entity.
     ToggleNavigation,
     /// Move the focus to the next element of the page, like `Tab` on a keyboard.
@@ -1895,6 +1908,8 @@ pub enum WebviewButtonKey {
     BrowserForward,
     BrowserRefresh,
     BrowserStop,
+    /// Requires Remote firmware 2.15.0 or newer.
+    BrowserHome,
     Exit,
     AudioVolumeUp,
     AudioVolumeDown,
@@ -1969,18 +1984,23 @@ fn validate_webview_reload_interval(interval: u32) -> Result<(), ValidationError
     }
 }
 
-/// Only the buttons of [WebviewButton] can be changed: an unknown button, or one of
-/// [WEBVIEW_FIXED_BUTTONS], is refused.
+/// Only the buttons of [WebviewButton] can be changed: an unknown button, one of
+/// [WEBVIEW_FIXED_BUTTONS], or [WebviewButtonAction::Pass] for [WebviewButton::Home], is refused.
 fn validate_webview_buttons(
     buttons: &BTreeMap<String, WebviewButtonAction>,
 ) -> Result<(), ValidationError> {
-    for button in buttons.keys() {
-        if WebviewButton::from_str(button).is_err() {
-            let message = if WEBVIEW_FIXED_BUTTONS.contains(&button.as_str()) {
-                format!("Button {button} has a fixed function in the web view")
-            } else {
-                format!("Unknown button {button}")
-            };
+    for (button, action) in buttons {
+        let message = match WebviewButton::from_str(button) {
+            Ok(WebviewButton::Home) if *action == WebviewButtonAction::Pass => {
+                Some(format!("The pass action isn't allowed for button {button}"))
+            }
+            Ok(_) => None,
+            Err(_) if WEBVIEW_FIXED_BUTTONS.contains(&button.as_str()) => Some(format!(
+                "Button {button} has a fixed function in the web view"
+            )),
+            Err(_) => Some(format!("Unknown button {button}")),
+        };
+        if let Some(message) = message {
             let mut err = ValidationError::new("button").with_message(message.into());
             err.add_param("button".into(), button);
             return Err(err);
@@ -2349,6 +2369,10 @@ mod tests {
             serde_json::json!({ "url": "https://example.com/", "auth": { "type": "header", "header_name": "Authorization", "header_value": "Token abc" } }),
             serde_json::json!({ "url": "https://example.com/", "tls": { "certificate_sha256": "3fa9125c770be4219d6ac80f41b293ee58170cd42a9b61f07e3c8815a6d24bc9" } }),
             serde_json::json!({ "url": "https://example.com/", "cookies": [{ "name": "a", "value": "" }] }),
+            serde_json::json!({ "url": "https://example.com/", "buttons": { "HOME": { "action": "key", "key": "BrowserHome" } } }),
+            serde_json::json!({ "url": "https://example.com/", "buttons": { "HOME": { "action": "function", "function": "home" } } }),
+            serde_json::json!({ "url": "https://example.com/", "buttons": { "HOME": { "action": "function", "function": "none" } } }),
+            serde_json::json!({ "url": "https://example.com/", "buttons": { "BACK": { "action": "function", "function": "home" } } }),
         ] {
             let options: WebviewEntityOptions =
                 serde_json::from_value(json.clone()).expect("Invalid web view options");
@@ -2466,6 +2490,10 @@ mod tests {
                 "buttons",
             ),
             (
+                serde_json::json!({ "url": "https://example.com/", "buttons": { "home": { "action": "function", "function": "home" } } }),
+                "buttons",
+            ),
+            (
                 serde_json::json!({ "url": "https://example.com/", "buttons": { "POWER": { "action": "pass" } } }),
                 "buttons",
             ),
@@ -2519,30 +2547,49 @@ mod tests {
                 "RED",
                 "GREEN",
                 "YELLOW",
-                "BLUE"
+                "BLUE",
+                "HOME"
             ],
             WebviewButton::VARIANTS
         );
+        assert_eq!(["POWER", "VOICE"], WEBVIEW_FIXED_BUTTONS);
         for button in WEBVIEW_FIXED_BUTTONS {
             assert!(WebviewButton::from_str(button).is_err(), "{button}");
         }
+        assert_eq!(
+            WebviewButton::Home,
+            WebviewButton::from_str("HOME").unwrap()
+        );
+        assert_eq!(
+            serde_json::json!("HOME"),
+            serde_json::to_value(WebviewButton::Home).unwrap()
+        );
         assert_eq!(
             WebviewButton::DpadMiddle,
             serde_json::from_value::<WebviewButton>(serde_json::json!("DPAD_MIDDLE")).unwrap()
         );
 
-        assert_eq!(19, WebviewButtonFunction::VARIANTS.len());
+        assert_eq!(20, WebviewButtonFunction::VARIANTS.len());
         assert_eq!(
             serde_json::json!("back_or_close"),
             serde_json::to_value(WebviewButtonFunction::BackOrClose).unwrap()
         );
+        assert_eq!(
+            serde_json::json!("home"),
+            serde_json::to_value(WebviewButtonFunction::Home).unwrap()
+        );
+        assert_eq!(
+            WebviewButtonFunction::Home,
+            WebviewButtonFunction::from_str("home").unwrap()
+        );
         assert_eq!("none", WebviewButtonFunction::None.as_ref());
 
         // the UI Events key values, unchanged
-        assert_eq!(36, WebviewButtonKey::VARIANTS.len());
+        assert_eq!(37, WebviewButtonKey::VARIANTS.len());
         for (name, key) in [
             ("ArrowUp", WebviewButtonKey::ArrowUp),
             ("ContextMenu", WebviewButtonKey::ContextMenu),
+            ("BrowserHome", WebviewButtonKey::BrowserHome),
             ("AudioVolumeMute", WebviewButtonKey::AudioVolumeMute),
             ("MediaTrackPrevious", WebviewButtonKey::MediaTrackPrevious),
             ("ColorF0Red", WebviewButtonKey::ColorF0Red),
@@ -2579,6 +2626,18 @@ mod tests {
                 serde_json::json!({ "action": "key", "key": "ChannelUp" }),
                 WebviewButtonAction::Key {
                     key: WebviewButtonKey::ChannelUp,
+                },
+            ),
+            (
+                serde_json::json!({ "action": "function", "function": "home" }),
+                WebviewButtonAction::Function {
+                    function: WebviewButtonFunction::Home,
+                },
+            ),
+            (
+                serde_json::json!({ "action": "key", "key": "BrowserHome" }),
+                WebviewButtonAction::Key {
+                    key: WebviewButtonKey::BrowserHome,
                 },
             ),
         ] {
@@ -2683,7 +2742,8 @@ mod tests {
         use crate::WebviewEntityOptions;
 
         for (button, message) in [
-            ("HOME", "Button HOME has a fixed function in the web view"),
+            ("HOME", "The pass action isn't allowed for button HOME"),
+            ("POWER", "Button POWER has a fixed function in the web view"),
             ("SOURCE", "Unknown button SOURCE"),
         ] {
             let options: WebviewEntityOptions = serde_json::from_value(serde_json::json!({
