@@ -397,6 +397,8 @@ pub enum MediaPlayerFeature {
     SearchMedia,
     /// The player provides a list of media classes as filter for searches.
     SearchMediaClasses,
+    /// The player can be grouped with other players for synchronous playback.
+    Grouping,
 }
 
 /// Media player entity commands.
@@ -520,6 +522,10 @@ pub enum MediaPlayerCommand {
     PlayMedia,
     /// Remove all items from the playback queue. Current playback behavior is integration-dependent (keep playing the current item or clearing everything).
     ClearPlaylist,
+    /// Group the players in the `group_members` parameter with this player. This player plays, the others follow it.
+    Join,
+    /// Remove this player from its group, or the players in the optional `group_members` parameter from the group of this player.
+    Unjoin,
 }
 
 /// Media player entity device classes.
@@ -781,6 +787,18 @@ impl<'de> Deserialize<'de> for MediaClass {
     }
 }
 
+/// A player in the `group_members` and `group_candidates` media-player attributes.
+#[skip_serializing_none]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Validate)]
+pub struct GroupMember {
+    /// Entity identifier of the player.
+    #[validate(length(min = 1, max = 255, message = "Invalid length (1..255)"))]
+    pub entity_id: String,
+    /// Fallback display name. Only shown if the entity is not configured on the Remote.
+    #[validate(length(min = 1, max = 64, message = "Invalid length (1..64)"))]
+    pub name: Option<String>,
+}
+
 /// A media item which can be browsed or played.
 #[skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
@@ -953,6 +971,11 @@ pub enum MediaPlayerAttribute {
     SearchMediaClasses,
     /// List of supported [MediaPlayAction].
     PlayMediaAction,
+    /// List of [GroupMember]: the players grouped with this one for synchronous playback, including this player.
+    /// The group leader is the first item, if there is one. Empty if the player is not grouped.
+    GroupMembers,
+    /// List of [GroupMember]: the players this one can be grouped with, without this player.
+    GroupCandidates,
 }
 
 /// Sensor entity option fields.
@@ -2065,6 +2088,41 @@ mod tests {
         let feature = MediaPlayerFeature::DPad;
         assert_eq!("dpad", feature.as_ref());
         assert_eq!(feature, MediaPlayerFeature::from_str("dpad").unwrap());
+    }
+
+    #[test]
+    fn mediaplayer_grouping_names() {
+        use crate::MediaPlayerAttribute;
+
+        assert_eq!("grouping", MediaPlayerFeature::Grouping.as_ref());
+        assert_eq!("join", MediaPlayerCommand::Join.as_ref());
+        assert_eq!("unjoin", MediaPlayerCommand::Unjoin.as_ref());
+        assert_eq!("group_members", MediaPlayerAttribute::GroupMembers.as_ref());
+        assert_eq!(
+            "group_candidates",
+            MediaPlayerAttribute::GroupCandidates.as_ref()
+        );
+    }
+
+    #[test]
+    fn group_member_name_is_optional() {
+        use crate::GroupMember;
+
+        let member: GroupMember =
+            serde_json::from_str(r#"{"entity_id": "media_player.kitchen"}"#).unwrap();
+        assert_eq!("media_player.kitchen", member.entity_id);
+        assert_eq!(None, member.name);
+        assert!(member.validate().is_ok());
+        assert_eq!(
+            r#"{"entity_id":"media_player.kitchen"}"#,
+            serde_json::to_string(&member).unwrap()
+        );
+
+        let member = GroupMember {
+            entity_id: "media_player.kitchen".into(),
+            name: Some("x".repeat(65)),
+        };
+        assert!(member.validate().is_err());
     }
 
     #[test]
