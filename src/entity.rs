@@ -399,6 +399,12 @@ pub enum MediaPlayerFeature {
     SearchMediaClasses,
     /// The player can be grouped with other players for synchronous playback.
     Grouping,
+    /// The volume of the whole group can be set and changed in steps.
+    GroupVolume,
+    /// The whole group can be muted and un-muted.
+    GroupMute,
+    /// The playback of another player can be moved to this player.
+    TransferPlayback,
 }
 
 /// Media player entity commands.
@@ -522,10 +528,26 @@ pub enum MediaPlayerCommand {
     PlayMedia,
     /// Remove all items from the playback queue. Current playback behavior is integration-dependent (keep playing the current item or clearing everything).
     ClearPlaylist,
-    /// Group the players in the `group_members` parameter with this player. This player plays, the others follow it.
+    /// Add the players in the `group_members` parameter to the group of this player.
     Join,
     /// Remove this player from its group, or the players in the optional `group_members` parameter from the group of this player.
     Unjoin,
+    /// Set the group to this player and the players in the `group_members` parameter. With an empty list, this player plays alone.
+    SetGroup,
+    /// Set the volume of the whole group to the `volume` parameter: 0..100.
+    GroupVolume,
+    /// Increase the volume of the whole group.
+    GroupVolumeUp,
+    /// Decrease the volume of the whole group.
+    GroupVolumeDown,
+    /// Mute all players of the group.
+    GroupMute,
+    /// Un-mute all players of the group.
+    GroupUnmute,
+    /// Toggle the mute state of the whole group.
+    GroupMuteToggle,
+    /// Move the playback of the player in the optional `source` parameter to this player.
+    TransferPlayback,
 }
 
 /// Media player entity device classes.
@@ -787,7 +809,7 @@ impl<'de> Deserialize<'de> for MediaClass {
     }
 }
 
-/// A player in the `group_members` and `group_candidates` media-player attributes.
+/// A player in the `group_members`, `group_candidates` and `transfer_sources` media-player attributes.
 #[skip_serializing_none]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Validate)]
 pub struct GroupMember {
@@ -797,6 +819,8 @@ pub struct GroupMember {
     /// Fallback display name. Only shown if the entity is not configured on the Remote.
     #[validate(length(min = 1, max = 64, message = "Invalid length (1..64)"))]
     pub name: Option<String>,
+    /// The player is a member which cannot be removed from the group.
+    pub fixed: Option<bool>,
 }
 
 /// A media item which can be browsed or played.
@@ -973,9 +997,16 @@ pub enum MediaPlayerAttribute {
     PlayMediaAction,
     /// List of [GroupMember]: the players grouped with this one for synchronous playback, including this player.
     /// The group leader is the first item, if there is one. Empty if the player is not grouped.
+    /// A player which is a permanent group lists its speakers and not itself.
     GroupMembers,
-    /// List of [GroupMember]: the players this one can be grouped with, without this player.
+    /// List of [GroupMember]: the players which can be added to the group of this player.
     GroupCandidates,
+    /// Volume of the whole group: 0..100.
+    GroupVolume,
+    /// All players of the group which can be muted are muted.
+    GroupMuted,
+    /// List of [GroupMember]: the players whose playback can be moved to this player.
+    TransferSources,
 }
 
 /// Sensor entity option fields.
@@ -2097,6 +2128,7 @@ mod tests {
         assert_eq!("grouping", MediaPlayerFeature::Grouping.as_ref());
         assert_eq!("join", MediaPlayerCommand::Join.as_ref());
         assert_eq!("unjoin", MediaPlayerCommand::Unjoin.as_ref());
+        assert_eq!("set_group", MediaPlayerCommand::SetGroup.as_ref());
         assert_eq!("group_members", MediaPlayerAttribute::GroupMembers.as_ref());
         assert_eq!(
             "group_candidates",
@@ -2105,13 +2137,57 @@ mod tests {
     }
 
     #[test]
-    fn group_member_name_is_optional() {
+    fn mediaplayer_group_volume_names() {
+        use crate::MediaPlayerAttribute;
+
+        assert_eq!("group_volume", MediaPlayerFeature::GroupVolume.as_ref());
+        assert_eq!("group_mute", MediaPlayerFeature::GroupMute.as_ref());
+        assert_eq!("group_volume", MediaPlayerCommand::GroupVolume.as_ref());
+        assert_eq!(
+            "group_volume_up",
+            MediaPlayerCommand::GroupVolumeUp.as_ref()
+        );
+        assert_eq!(
+            "group_volume_down",
+            MediaPlayerCommand::GroupVolumeDown.as_ref()
+        );
+        assert_eq!("group_mute", MediaPlayerCommand::GroupMute.as_ref());
+        assert_eq!("group_unmute", MediaPlayerCommand::GroupUnmute.as_ref());
+        assert_eq!(
+            "group_mute_toggle",
+            MediaPlayerCommand::GroupMuteToggle.as_ref()
+        );
+        assert_eq!("group_volume", MediaPlayerAttribute::GroupVolume.as_ref());
+        assert_eq!("group_muted", MediaPlayerAttribute::GroupMuted.as_ref());
+    }
+
+    #[test]
+    fn mediaplayer_transfer_names() {
+        use crate::MediaPlayerAttribute;
+
+        assert_eq!(
+            "transfer_playback",
+            MediaPlayerFeature::TransferPlayback.as_ref()
+        );
+        assert_eq!(
+            "transfer_playback",
+            MediaPlayerCommand::TransferPlayback.as_ref()
+        );
+        assert_eq!(
+            "transfer_sources",
+            MediaPlayerAttribute::TransferSources.as_ref()
+        );
+    }
+
+    #[test]
+    fn group_member_name_and_fixed_are_optional() {
         use crate::GroupMember;
 
         let member: GroupMember =
             serde_json::from_str(r#"{"entity_id": "media_player.kitchen"}"#).unwrap();
         assert_eq!("media_player.kitchen", member.entity_id);
         assert_eq!(None, member.name);
+        assert_eq!(None, member.fixed);
         assert!(member.validate().is_ok());
         assert_eq!(
             r#"{"entity_id":"media_player.kitchen"}"#,
@@ -2121,6 +2197,7 @@ mod tests {
         let member = GroupMember {
             entity_id: "media_player.kitchen".into(),
             name: Some("x".repeat(65)),
+            fixed: None,
         };
         assert!(member.validate().is_err());
     }
