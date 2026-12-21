@@ -385,6 +385,9 @@ pub enum MediaPlayerFeature {
     Record,
     /// The player supports a settings menu.
     Settings,
+    /// Press-and-hold mode: commands with the `press` parameter while a button is held, ended by
+    /// the `stop_send` command.
+    PressAndHold,
     /// The player supports playing a specific media item.
     PlayMedia,
     /// The player supports the play_media action parameter to either play or enqueue.
@@ -548,6 +551,8 @@ pub enum MediaPlayerCommand {
     GroupMuteToggle,
     /// Move the playback of the player in the optional `source` parameter to this player.
     TransferPlayback,
+    /// Stop an active press-and-hold command. Requires the `press_and_hold` feature.
+    StopSend,
 }
 
 /// Media player entity device classes.

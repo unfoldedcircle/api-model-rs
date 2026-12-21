@@ -40,8 +40,9 @@ pub enum RemoteFeature {
     Toggle,
     /// Send IR commands
     Send,
-    /// Stop sending a repeated IR command
-    StopSend,
+    /// Press-and-hold mode: `send_cmd` with the `press` parameter, ended by the `stop_send`
+    /// command. Called `stop_send` before.
+    PressAndHold,
     /// Send arbitrary commands
     SendCmd,
     /// Send an input key
