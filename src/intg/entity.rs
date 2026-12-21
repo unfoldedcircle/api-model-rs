@@ -276,7 +276,9 @@ pub enum IntgRemoteFeature {
     OnOff,
     Toggle,
     SendCmd,
-    StopSend,
+    /// Press-and-hold mode: `send_cmd` with the `press` parameter, ended by the `stop_send`
+    /// command. Called `stop_send` before.
+    PressAndHold,
 }
 
 /// Integration-API remote entity commands.
