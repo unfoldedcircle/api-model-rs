@@ -12,7 +12,9 @@ use validator::Validate;
 
 use crate::intg::{AvailableIntgEntity, DeviceState, IntegrationVersion};
 use crate::model::{Oauth2Token, Pagination, Paging};
-use crate::{BrowseMediaItem, EntityType, MediaClass, MediaContentType, SearchMediaItem};
+use crate::{
+    BrowseMediaItem, EntityType, MEDIA_ID_MAX_LENGTH, MediaClass, MediaContentType, SearchMediaItem,
+};
 
 /// Remote Two/3 initiated request messages for the integration driver.
 ///
@@ -365,7 +367,7 @@ pub struct BrowseMediaMsgData {
     /// media-player entity ID to browse.
     pub entity_id: String,
     /// Optional media content ID to restrict browsing.
-    #[validate(length(max = 255, message = "Invalid length (max = 255)"))]
+    #[validate(length(max = MEDIA_ID_MAX_LENGTH, message = "Invalid length (max = 2048)"))]
     pub media_id: Option<String>,
     /// Optional media content type to restrict browsing.
     pub media_type: Option<MediaContentType>,
@@ -388,7 +390,7 @@ pub struct SearchMediaMsgData {
     #[validate(length(min = 1, max = 255, message = "Invalid length (1..255)"))]
     pub query: String,
     /// Optional media content ID to limit the search scope. E.g., in a previously browsed media item.
-    #[validate(length(max = 255, message = "Invalid length (max = 255)"))]
+    #[validate(length(max = MEDIA_ID_MAX_LENGTH, message = "Invalid length (max = 2048)"))]
     pub media_id: Option<String>,
     /// Optional media content type to limit the search scope. E.g., in a previously browsed media item.
     pub media_type: Option<MediaContentType>,
@@ -523,5 +525,30 @@ mod tests {
         assert_eq!(EntityType::Webview, data.entity_type);
         assert_eq!("dashboard-energy", data.entity_id);
         assert_eq!(json, serde_json::to_value(&data).unwrap());
+    }
+
+    #[test]
+    fn browse_and_search_requests_validate_media_id_length() {
+        for (length, valid) in [
+            (MEDIA_ID_MAX_LENGTH, true),
+            (MEDIA_ID_MAX_LENGTH + 1, false),
+        ] {
+            let media_id = "a".repeat(length as usize);
+
+            let browse: BrowseMediaMsgData = serde_json::from_value(serde_json::json!({
+                "entity_id": "media-1",
+                "media_id": media_id
+            }))
+            .unwrap();
+            assert_eq!(valid, browse.validate().is_ok(), "browse: {length}");
+
+            let search: SearchMediaMsgData = serde_json::from_value(serde_json::json!({
+                "entity_id": "media-1",
+                "query": "foo",
+                "media_id": media_id
+            }))
+            .unwrap();
+            assert_eq!(valid, search.validate().is_ok(), "search: {length}");
+        }
     }
 }
