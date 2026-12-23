@@ -22,6 +22,12 @@ use validator::{Validate, ValidationError};
 
 pub const DEF_VOICE_SAMPLE_RATE: u32 = 16000;
 
+/// Maximum length of a media identifier in characters.
+///
+/// Media identifiers are defined by the integration and may contain a path or a URL with metadata. For example, HEOS
+/// identifiers in Home Assistant include the title, artist, album and artwork URL.
+pub const MEDIA_ID_MAX_LENGTH: u64 = 2048;
+
 /// Supported entity types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -791,7 +797,7 @@ impl<'de> Deserialize<'de> for MediaClass {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate)]
 pub struct BrowseMediaItem {
     /// Unique identifier of the item. May only be empty for special items like `root` or non-playable directories.
-    #[validate(length(max = 255, message = "Invalid length (max = 255)"))]
+    #[validate(length(max = MEDIA_ID_MAX_LENGTH, message = "Invalid length (max = 2048)"))]
     pub media_id: String,
     /// Display name.
     #[validate(length(min = 1, max = 255, message = "Invalid length (1..255)"))]
@@ -2905,5 +2911,28 @@ mod tests {
             MediaPlayAction::from("SOME_UNKNOWN"),
             MediaPlayAction::Other("SOME_UNKNOWN".to_owned())
         );
+    }
+
+    #[test]
+    fn browse_media_item_validates_media_id_length() {
+        use crate::{BrowseMediaItem, MEDIA_ID_MAX_LENGTH};
+
+        let item = |media_id: String| -> BrowseMediaItem {
+            serde_json::from_value(serde_json::json!({ "media_id": media_id, "title": "foo" }))
+                .unwrap()
+        };
+        // the limit is the number of characters, not bytes
+        let max = "ü".repeat(MEDIA_ID_MAX_LENGTH as usize);
+
+        assert!(item("".into()).validate().is_ok());
+        assert!(item(max.clone()).validate().is_ok());
+        assert!(item(max.clone() + "a").validate().is_err());
+
+        // a single invalid child item invalidates the whole container
+        let mut container = item("root".into());
+        container.items = Some(vec![item("1".into()), item(max.clone())]);
+        assert!(container.validate().is_ok());
+        container.items = Some(vec![item("1".into()), item(max + "a")]);
+        assert!(container.validate().is_err());
     }
 }
