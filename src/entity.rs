@@ -2265,7 +2265,7 @@ pub struct VideoStreamEntityOptions {
     /// Type of an HTTP stream. Default: [VideoStreamType::Auto].
     #[serde(rename = "type")]
     pub stream_type: Option<VideoStreamType>,
-    /// Still picture of the camera, JPEG or PNG: absolute `http://` or `https://` URL, at most
+    /// Still picture of the camera, JPEG: absolute `http://` or `https://` URL, at most
     /// 2048 characters. Shown while the stream connects, and in a widget which doesn't show the
     /// live picture. Empty: no still picture.
     pub snapshot_url: Option<String>,
