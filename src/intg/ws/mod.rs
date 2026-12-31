@@ -6,14 +6,17 @@
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 use std::collections::HashMap;
+use std::fmt;
 use strum_macros::*;
 use url::Url;
-use validator::Validate;
+use validator::{Validate, ValidationErrors};
 
+use crate::entity::{errors_to_result, url_for_debug, video_stream_address_errors};
 use crate::intg::{AvailableIntgEntity, DeviceState, IntegrationVersion};
 use crate::model::{Oauth2Token, Pagination, Paging};
 use crate::{
-    BrowseMediaItem, EntityType, MEDIA_ID_MAX_LENGTH, MediaClass, MediaContentType, SearchMediaItem,
+    BrowseMediaItem, EntityType, MEDIA_ID_MAX_LENGTH, MediaClass, MediaContentType,
+    SearchMediaItem, VideoStreamAuth, VideoStreamTls, VideoStreamType,
 };
 
 /// Remote Two/3 initiated request messages for the integration driver.
@@ -60,6 +63,8 @@ pub enum R2Request {
     BrowseMedia,
     #[strum(message = "media_browse")]
     SearchMedia,
+    #[strum(message = "video_stream_source")]
+    GetVideoStreamSource,
 }
 
 /// Remote Two/3 response messages for the integration driver.
@@ -105,6 +110,7 @@ pub enum DriverResponse {
     DriverMetadata,
     MediaBrowse,
     MediaSearch,
+    VideoStreamSource,
 }
 
 /// Events emitted from the integration driver
@@ -438,6 +444,64 @@ pub struct SearchMediaResponseMsgData {
     pub pagination: Pagination,
 }
 
+/// Payload data of `get_video_stream_source` request message in `msg_data` property.
+///
+/// Sent by the Remote each time it connects to the stream of a video stream entity without a `url`
+/// option: when the stream is opened, and when it connects again after an interruption. The driver
+/// answers with [VideoStreamSourceMsgData], or with a `result` message with an error code if the
+/// stream can't be started.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct GetVideoStreamSourceMsgData {
+    /// video-stream entity ID.
+    pub entity_id: String,
+}
+
+/// Payload data of `video_stream_source` response message in `msg_data` property.
+///
+/// Contains everything that is needed to connect to the stream: the `auth` and `tls` options of the
+/// entity definition don't apply to it. The Remote never stores it.
+///
+/// The `Debug` output and the validation errors never contain a secret value, nor the path and
+/// the query of the address, which can contain a token.
+#[skip_serializing_none]
+#[derive(Clone, Deserialize, Serialize)]
+pub struct VideoStreamSourceMsgData {
+    /// The entity ID of the request.
+    pub entity_id: String,
+    /// Address of the stream, with the rules of [VideoStreamEntityOptions::url](crate::VideoStreamEntityOptions::url).
+    pub url: String,
+    /// Type of an HTTP stream. Default: [VideoStreamType::Auto].
+    #[serde(rename = "type")]
+    pub stream_type: Option<VideoStreamType>,
+    /// Credentials for the host of `url`.
+    pub auth: Option<VideoStreamAuth>,
+    /// Exception for an invalid TLS certificate of the host of `url`.
+    pub tls: Option<VideoStreamTls>,
+}
+
+impl fmt::Debug for VideoStreamSourceMsgData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VideoStreamSourceMsgData")
+            .field("entity_id", &self.entity_id)
+            .field("url", &url_for_debug(&self.url))
+            .field("stream_type", &self.stream_type)
+            .field("auth", &self.auth)
+            .field("tls", &self.tls)
+            .finish()
+    }
+}
+
+impl Validate for VideoStreamSourceMsgData {
+    fn validate(&self) -> Result<(), ValidationErrors> {
+        errors_to_result(video_stream_address_errors(
+            Some(&self.url),
+            None,
+            self.auth.as_ref(),
+            self.tls.as_ref(),
+        ))
+    }
+}
+
 #[skip_serializing_none]
 #[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 pub struct GetMediaQueueMsgData {
@@ -549,6 +613,72 @@ mod tests {
             }))
             .unwrap();
             assert_eq!(valid, search.validate().is_ok(), "search: {length}");
+        }
+    }
+
+    #[test]
+    fn video_stream_source_messages() {
+        use std::str::FromStr;
+        use strum::EnumMessage;
+
+        let request = R2Request::from_str("get_video_stream_source").unwrap();
+        assert_eq!(R2Request::GetVideoStreamSource, request);
+        assert_eq!(
+            Ok(DriverResponse::VideoStreamSource),
+            DriverResponse::from_str(request.get_message().unwrap())
+        );
+
+        let json = serde_json::json!({ "entity_id": "camera-garage" });
+        let data: GetVideoStreamSourceMsgData = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!("camera-garage", data.entity_id);
+        assert_eq!(json, serde_json::to_value(&data).unwrap());
+
+        for json in [
+            serde_json::json!({
+                "entity_id": "camera-garage",
+                "url": "http://192.168.1.5:8123/api/hls/9f2c7e/master_playlist.m3u8",
+                "type": "hls"
+            }),
+            serde_json::json!({
+                "entity_id": "camera-garage",
+                "url": "rtsps://192.168.1.1:7441/{token}",
+                "auth": { "type": "url", "token": "aBcDeF123456" },
+                "tls": { "allow_invalid_certificate": true }
+            }),
+        ] {
+            let data: VideoStreamSourceMsgData = serde_json::from_value(json.clone()).unwrap();
+            assert!(data.validate().is_ok(), "{:?}", data.validate());
+            assert_eq!(json, serde_json::to_value(&data).unwrap());
+        }
+        let res = serde_json::from_value::<VideoStreamSourceMsgData>(
+            serde_json::json!({ "entity_id": "camera-garage" }),
+        );
+        assert!(res.is_err(), "url is required: {res:?}");
+    }
+
+    #[test]
+    fn video_stream_source_is_checked_like_the_options() {
+        for json in [
+            serde_json::json!({ "url": "file:///etc/passwd" }),
+            serde_json::json!({ "url": "" }),
+            serde_json::json!({ "url": "rtsp://user:S3cret@camera/" }),
+            serde_json::json!({ "url": "rtsp://camera/S3cret", "auth": { "type": "bearer", "token": "S3cret" } }),
+            serde_json::json!({ "url": "rtsp://camera/S3cret", "auth": { "type": "basic", "password": "S3cret" } }),
+            serde_json::json!({ "url": "rtsp://camera/S3cret", "auth": { "type": "url", "token": "S3cret" } }),
+            serde_json::json!({ "url": "rtsps://camera/S3cret", "tls": { "certificate_sha256": "3F" } }),
+        ] {
+            let mut msg_data = json.clone();
+            msg_data["entity_id"] = "camera".into();
+            let data: VideoStreamSourceMsgData = serde_json::from_value(msg_data).unwrap();
+            let errors = data.validate().expect_err(&format!("{json}"));
+
+            for output in [
+                format!("{data:?}"),
+                format!("{errors:?}"),
+                errors.to_string(),
+            ] {
+                assert!(!output.contains("S3cret"), "{output}");
+            }
         }
     }
 }

@@ -16,9 +16,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_with::skip_serializing_none;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::str::FromStr;
 use strum_macros::*;
-use validator::{Validate, ValidationError};
+use validator::{Validate, ValidationError, ValidationErrors};
 
 pub const DEF_VOICE_SAMPLE_RATE: u32 = 16000;
 
@@ -55,6 +56,8 @@ pub enum EntityType {
     VoiceAssistant,
     /// Web view entity. Its commands are executed by the user interface of the Remote.
     Webview,
+    /// Video stream entity. Its commands are executed by the user interface of the Remote.
+    VideoStream,
 }
 
 /// Button features.
@@ -2117,6 +2120,595 @@ fn validate_webview_cookie_secrets(cookie: &WebviewCookie) -> Result<(), Validat
     validate_secret_length("value", cookie.value.as_ref(), 4096)
 }
 
+/// Video stream entity features. This entity has no features.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[derive(AsRefStr, Display, EnumString, VariantNames)] // strum_macros
+#[strum(serialize_all = "snake_case")]
+pub enum VideoStreamFeature {}
+
+/// Video stream entity commands.
+///
+/// The commands are executed by the user interface of the Remote and are never sent to an
+/// integration driver. In the Core-API, the command identifier has the entity type prefix, e.g.
+/// `video_stream.open`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[derive(AsRefStr, Display, EnumString, VariantNames)] // strum_macros
+#[strum(serialize_all = "snake_case")]
+pub enum VideoStreamCommand {
+    /// Wake the display and show the video stream fullscreen. See [VideoStreamOpenParams].
+    Open,
+    /// Close the fullscreen video stream. No effect if it isn't shown in fullscreen.
+    Close,
+}
+
+/// Parameters of [VideoStreamCommand::Open].
+#[skip_serializing_none]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Validate)]
+pub struct VideoStreamOpenParams {
+    /// Close the video stream automatically after n seconds: 5..3600. Not set: it stays open.
+    #[validate(range(min = 5, max = 3600, message = "Invalid duration: 5..3600"))]
+    pub duration: Option<u32>,
+}
+
+/// Video stream entity option fields. See [VideoStreamEntityOptions].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[derive(AsRefStr, Display, EnumString, VariantNames)] // strum_macros
+#[strum(serialize_all = "snake_case")]
+pub enum VideoStreamOptionField {
+    /// Address of the stream: absolute `rtsp://`, `rtsps://`, `http://` or `https://` URL. An
+    /// integration driver without this option delivers the address when the stream is opened.
+    Url,
+    /// Type of an HTTP stream. See [VideoStreamType].
+    Type,
+    /// Still picture of the camera: absolute `http://` or `https://` URL.
+    SnapshotUrl,
+    /// Load a still picture again every n seconds while it is shown: 1..3600. Default: 5.
+    SnapshotInterval,
+    /// Credentials sent to the host of the `url` option. See [VideoStreamAuth].
+    Auth,
+    /// Exception for an invalid TLS certificate of the host of the `url` option. See
+    /// [VideoStreamTls].
+    Tls,
+    /// Sound of the stream. See [VideoStreamAudio]. Can be overridden by the user.
+    Audio,
+    /// How the picture fits into its area. See [VideoStreamFit]. Can be overridden by the user.
+    Fit,
+    /// Open the fullscreen stream turned by 90 degrees. Default: false. Can be overridden by the
+    /// user.
+    Landscape,
+    /// Keep the display on for n seconds after the last input: 0..3600. Default: 120. Can be
+    /// overridden by the user.
+    KeepAwake,
+}
+
+/// Video stream entity attributes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[derive(AsRefStr, Display, EnumString, VariantNames)] // strum_macros
+#[strum(serialize_all = "snake_case")]
+pub enum VideoStreamAttribute {
+    State,
+}
+
+/// Type of an `http://` or `https://` video stream. Not used for `rtsp://` and `rtsps://`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[derive(AsRefStr, Display, EnumString, VariantNames)] // strum_macros
+#[strum(serialize_all = "snake_case")]
+pub enum VideoStreamType {
+    /// Detected from the address and the content type of the answer.
+    #[default]
+    Auto,
+    /// HTTP Live Streaming playlist.
+    Hls,
+    /// Endless sequence of JPEG pictures, `multipart/x-mixed-replace`.
+    Mjpeg,
+    /// A still picture, loaded again every `snapshot_interval` seconds.
+    Snapshot,
+}
+
+/// Sound of a video stream.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[derive(AsRefStr, Display, EnumString, VariantNames)] // strum_macros
+#[strum(serialize_all = "snake_case")]
+pub enum VideoStreamAudio {
+    /// Starts without sound, the user can switch it on in fullscreen.
+    #[default]
+    Muted,
+    /// Starts with sound.
+    On,
+    /// The sound is never played, and there is no sound control.
+    Off,
+}
+
+/// How the picture of a video stream fits into its area. The proportions are always kept.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[derive(AsRefStr, Display, EnumString, VariantNames)] // strum_macros
+#[strum(serialize_all = "snake_case")]
+pub enum VideoStreamFit {
+    /// The whole picture is visible, with bars at two sides.
+    #[default]
+    Contain,
+    /// The picture fills the area, and is cut at two sides.
+    Cover,
+}
+
+/// Video stream entity options.
+///
+/// The host of the `url` option is the scope of `auth` and `tls`: they are never applied to
+/// another host. Without `url`, it is the host of `snapshot_url`.
+///
+/// Secret options: `auth.password`, `auth.token` and `auth.header_value`. The Remote only hands
+/// them to its own user interface: Core-API responses omit the secret values and contain the
+/// `has_*` flags instead.
+///
+/// The `Debug` output and the validation errors never contain a secret value, nor the path and
+/// the query of an address, which can contain a token.
+///
+/// See [video stream entity documentation](https://github.com/unfoldedcircle/core-api/blob/main/doc/entities/entity_video_stream.md)
+/// for more information.
+#[skip_serializing_none]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoStreamEntityOptions {
+    /// Address of the stream. Absolute `rtsp://`, `rtsps://`, `http://` or `https://` URL, without
+    /// user name and password, 8 to 2048 characters. The URL is not a secret: use `{token}` in the
+    /// path or the query and [VideoStreamAuthType::Url] for a token.
+    ///
+    /// Required for a user-defined video stream. An integration driver can omit it: the Remote
+    /// then requests the address with `get_video_stream_source` when the stream is opened.
+    pub url: Option<String>,
+    /// Type of an HTTP stream. Default: [VideoStreamType::Auto].
+    #[serde(rename = "type")]
+    pub stream_type: Option<VideoStreamType>,
+    /// Still picture of the camera, JPEG or PNG: absolute `http://` or `https://` URL, at most
+    /// 2048 characters. Shown while the stream connects, and in a widget which doesn't show the
+    /// live picture. Empty: no still picture.
+    pub snapshot_url: Option<String>,
+    /// Load a still picture again every n seconds while it is shown: 1..3600. Default: 5.
+    pub snapshot_interval: Option<u32>,
+    /// Credentials sent to the host of the `url` option.
+    pub auth: Option<VideoStreamAuth>,
+    /// Exception for an invalid TLS certificate of the host of the `url` option.
+    pub tls: Option<VideoStreamTls>,
+    /// Sound of the stream. Default: [VideoStreamAudio::Muted].
+    pub audio: Option<VideoStreamAudio>,
+    /// How the picture fits into its area. Default: [VideoStreamFit::Contain].
+    pub fit: Option<VideoStreamFit>,
+    /// Open the fullscreen stream turned by 90 degrees. Default: false.
+    pub landscape: Option<bool>,
+    /// Keep the display on for n seconds after the last touch or button press while the stream
+    /// plays in fullscreen: 0..3600. Default: 120.
+    pub keep_awake: Option<u32>,
+}
+
+impl VideoStreamEntityOptions {
+    /// Create video stream options with the given address and default values for all other
+    /// options.
+    pub fn new(url: impl Into<String>) -> Self {
+        Self {
+            url: Some(url.into()),
+            ..Default::default()
+        }
+    }
+}
+
+impl fmt::Debug for VideoStreamEntityOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VideoStreamEntityOptions")
+            .field("url", &self.url.as_deref().map(url_for_debug))
+            .field("stream_type", &self.stream_type)
+            .field(
+                "snapshot_url",
+                &self.snapshot_url.as_deref().map(url_for_debug),
+            )
+            .field("snapshot_interval", &self.snapshot_interval)
+            .field("auth", &self.auth)
+            .field("tls", &self.tls)
+            .field("audio", &self.audio)
+            .field("fit", &self.fit)
+            .field("landscape", &self.landscape)
+            .field("keep_awake", &self.keep_awake)
+            .finish()
+    }
+}
+
+/// The error codes are `required`, `invalid`, `length` and `range`. The errors of `auth` and `tls`
+/// are nested errors of their fields.
+impl Validate for VideoStreamEntityOptions {
+    fn validate(&self) -> Result<(), ValidationErrors> {
+        let mut errors = video_stream_address_errors(
+            self.url.as_deref(),
+            self.snapshot_url.as_deref(),
+            self.auth.as_ref(),
+            self.tls.as_ref(),
+        );
+        if self
+            .snapshot_interval
+            .is_some_and(|v| !(1..=3600).contains(&v))
+        {
+            errors.add("snapshot_interval", range_error(1, 3600));
+        }
+        if self.keep_awake.is_some_and(|v| v > 3600) {
+            errors.add("keep_awake", range_error(0, 3600));
+        }
+        errors_to_result(errors)
+    }
+}
+
+/// User overrides of a video stream from an integration driver: the options in `options.user`
+/// which take precedence over the options of the driver. No other option can be overridden.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct VideoStreamUserOptions {
+    pub audio: Option<VideoStreamAudio>,
+    pub fit: Option<VideoStreamFit>,
+    pub landscape: Option<bool>,
+    /// 0..3600 seconds.
+    #[validate(range(min = 0, max = 3600, message = "Invalid value: 0..3600"))]
+    pub keep_awake: Option<u32>,
+}
+
+/// Video stream authentication method.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[derive(AsRefStr, Display, EnumString, VariantNames)] // strum_macros
+#[strum(serialize_all = "snake_case")]
+pub enum VideoStreamAuthType {
+    /// No credentials.
+    #[default]
+    None,
+    /// `username` and `password`, sent as answer to a Basic or Digest authentication request of an
+    /// RTSP or HTTP server.
+    Basic,
+    /// `token`, sent as `Authorization: Bearer <token>` header with every HTTP request. Not for
+    /// RTSP.
+    Bearer,
+    /// `header_name` and `header_value`, sent as header with every HTTP request. Not for RTSP.
+    Header,
+    /// `token` replaces every `{token}` in the path and the query of the addresses.
+    Url,
+}
+
+/// Video stream credentials. They are only sent to the host of the `url` option.
+///
+/// `password`, `token` and `header_value` are secrets. Core-API responses omit them and contain
+/// the `has_password`, `has_token` and `has_header_value` flags instead. In a Core-API update
+/// request, a missing secret keeps the stored value and an empty string removes it.
+///
+/// The `Debug` output and the validation errors never contain a secret value.
+#[skip_serializing_none]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoStreamAuth {
+    /// Authentication method.
+    #[serde(rename = "type")]
+    pub auth_type: VideoStreamAuthType,
+    /// `basic`: user name, at most 256 characters. Required for `basic`.
+    pub username: Option<String>,
+    /// `basic`: password, at most 256 characters. Secret.
+    pub password: Option<String>,
+    /// Set by the Remote in Core-API responses: a password is set.
+    pub has_password: Option<bool>,
+    /// `bearer` and `url`: token, at most 4096 characters. Secret.
+    ///
+    /// - `bearer`: visible ASCII characters, spaces and tabs, without a space or a tab at the start
+    ///   or the end.
+    /// - `url`: characters which are allowed in the path and the query of a URL. The token is
+    ///   inserted unchanged.
+    pub token: Option<String>,
+    /// Set by the Remote in Core-API responses: a token is set.
+    pub has_token: Option<bool>,
+    /// `header`: name of the HTTP request header, e.g. `X-API-Key`, at most 64 characters.
+    ///
+    /// Not allowed: `Host`, `Cookie`, `Cookie2`, `Content-Length`, `Content-Type`, `Connection`,
+    /// `Keep-Alive`, `Transfer-Encoding`, `Upgrade`, `TE`, `Trailer`, `Expect`, `Origin`,
+    /// `Referer`, `User-Agent`, and names starting with `Proxy-` or `Sec-`.
+    pub header_name: Option<String>,
+    /// `header`: value of the HTTP request header, at most 4096 characters. Visible ASCII
+    /// characters, spaces and tabs, without a space or a tab at the start or the end. Secret.
+    pub header_value: Option<String>,
+    /// Set by the Remote in Core-API responses: a header value is set.
+    pub has_header_value: Option<bool>,
+}
+
+impl fmt::Debug for VideoStreamAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn hidden(secret: &Option<String>) -> Option<&'static str> {
+            secret.as_ref().map(|_| "***")
+        }
+
+        f.debug_struct("VideoStreamAuth")
+            .field("auth_type", &self.auth_type)
+            .field("username", &self.username)
+            .field("password", &hidden(&self.password))
+            .field("has_password", &self.has_password)
+            .field("token", &hidden(&self.token))
+            .field("has_token", &self.has_token)
+            .field("header_name", &self.header_name)
+            .field("header_value", &hidden(&self.header_value))
+            .field("has_header_value", &self.has_header_value)
+            .finish()
+    }
+}
+
+/// See [VideoStreamEntityOptions] for the error codes.
+impl Validate for VideoStreamAuth {
+    fn validate(&self) -> Result<(), ValidationErrors> {
+        let mut errors = ValidationErrors::new();
+        for (field, value, max) in [
+            ("username", &self.username, 256),
+            ("password", &self.password, 256),
+            ("token", &self.token, 4096),
+            ("header_name", &self.header_name, 64),
+            ("header_value", &self.header_value, 4096),
+        ] {
+            if value.as_ref().is_some_and(|v| v.chars().count() > max) {
+                errors.add(field, length_error(0, max));
+            }
+        }
+
+        if self.auth_type == VideoStreamAuthType::Basic
+            && self.username.as_deref().is_none_or(str::is_empty)
+        {
+            errors.add(
+                "username",
+                ValidationError::new("required")
+                    .with_message("Basic authentication needs a user name".into()),
+            );
+        }
+        if self
+            .header_name
+            .as_deref()
+            .is_some_and(|name| !is_video_stream_header_name(name))
+        {
+            errors.add("header_name", invalid_error("This header can't be set"));
+        }
+        if let Some(token) = self.token.as_deref() {
+            if self.auth_type == VideoStreamAuthType::Url {
+                if !token.chars().all(is_url_character) {
+                    errors.add(
+                        "token",
+                        invalid_error("Only characters which are allowed in a URL"),
+                    );
+                }
+            } else if !is_header_value(token) {
+                errors.add("token", invalid_error(HEADER_VALUE_MESSAGE));
+            }
+        }
+        if self
+            .header_value
+            .as_deref()
+            .is_some_and(|value| !is_header_value(value))
+        {
+            errors.add("header_value", invalid_error(HEADER_VALUE_MESSAGE));
+        }
+        errors_to_result(errors)
+    }
+}
+
+/// Exception for an invalid TLS certificate of the host of the `url` option, e.g. a self-signed
+/// certificate.
+#[skip_serializing_none]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoStreamTls {
+    /// SHA-256 fingerprint of the expected DER-encoded server certificate: 64 hexadecimal
+    /// digits, optionally separated by `:`, case-insensitive. An invalid certificate is only
+    /// accepted if its fingerprint matches.
+    pub certificate_sha256: Option<String>,
+    /// Accept any invalid certificate of the host. Only used if `certificate_sha256` is not set.
+    /// Default: false.
+    pub allow_invalid_certificate: Option<bool>,
+}
+
+/// See [VideoStreamEntityOptions] for the error codes.
+impl Validate for VideoStreamTls {
+    fn validate(&self) -> Result<(), ValidationErrors> {
+        let mut errors = ValidationErrors::new();
+        if self
+            .certificate_sha256
+            .as_deref()
+            .is_some_and(|v| !REGEX_WEBVIEW_CERTIFICATE_SHA256.is_match(v))
+        {
+            errors.add(
+                "certificate_sha256",
+                invalid_error("A SHA-256 fingerprint has 64 hexadecimal digits"),
+            );
+        }
+        errors_to_result(errors)
+    }
+}
+
+/// Placeholder in the addresses of a video stream, see [VideoStreamAuthType::Url].
+const VIDEO_STREAM_TOKEN_PLACEHOLDER: &str = "{token}";
+
+/// Request headers which can't be set with the `header` video stream authentication, in lower
+/// case, in addition to the ones of [validate_webview_header_name].
+const VIDEO_STREAM_FORBIDDEN_HEADER_NAMES: [&str; 6] = [
+    "cookie2",
+    "expect",
+    "keep-alive",
+    "te",
+    "trailer",
+    "user-agent",
+];
+
+const HEADER_VALUE_MESSAGE: &str = "Only visible ASCII characters, spaces and tabs, without a space or a tab at the start or the end";
+
+/// Check the address of a video stream with everything that is needed to connect to it: for the
+/// entity options and for the address which an integration driver delivers on demand.
+///
+/// The errors never contain a value: an address can contain a token.
+pub(crate) fn video_stream_address_errors(
+    url: Option<&str>,
+    snapshot_url: Option<&str>,
+    auth: Option<&VideoStreamAuth>,
+    tls: Option<&VideoStreamTls>,
+) -> ValidationErrors {
+    let snapshot_url = snapshot_url.filter(|url| !url.is_empty());
+
+    let mut errors = ValidationErrors::new();
+    if let Some(error) =
+        url.and_then(|url| video_stream_url_error(url, &["rtsp", "rtsps", "http", "https"]))
+    {
+        errors.add("url", error);
+    }
+    if let Some(error) =
+        snapshot_url.and_then(|url| video_stream_url_error(url, &["http", "https"]))
+    {
+        errors.add("snapshot_url", error);
+    }
+
+    if let Some(auth) = auth {
+        let mut auth_errors = auth.validate().err().unwrap_or_default();
+        match auth.auth_type {
+            VideoStreamAuthType::Bearer | VideoStreamAuthType::Header
+                if url.is_some_and(is_rtsp_url) =>
+            {
+                auth_errors.add(
+                    "type",
+                    invalid_error("An RTSP address can't be used with a request header"),
+                );
+            }
+            VideoStreamAuthType::Url
+                if ![url, snapshot_url]
+                    .into_iter()
+                    .flatten()
+                    .any(has_token_placeholder) =>
+            {
+                errors.add(
+                    if url.is_none() && snapshot_url.is_some() {
+                        "snapshot_url"
+                    } else {
+                        "url"
+                    },
+                    invalid_error("{token} is missing in the path or the query"),
+                );
+            }
+            _ => {}
+        }
+        errors.merge_self("auth", errors_to_result(auth_errors));
+    }
+    if let Some(tls) = tls {
+        errors.merge_self("tls", tls.validate());
+    }
+    errors
+}
+
+fn video_stream_url_error(url: &str, schemes: &[&str]) -> Option<ValidationError> {
+    if !(8..=2048).contains(&url.chars().count()) {
+        return Some(length_error(8, 2048));
+    }
+    // the parser ignores or encodes them, but the address is used unchanged
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Some(invalid_error(
+            "Spaces and control characters are not allowed",
+        ));
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Some(invalid_error("Only absolute URLs are supported"));
+    };
+    if !schemes.iter().any(|s| s.eq_ignore_ascii_case(scheme)) {
+        return Some(
+            ValidationError::new("invalid")
+                .with_message(format!("Supported URL schemes: {}", schemes.join(", ")).into()),
+        );
+    }
+    let host_end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    if rest[..host_end].contains(VIDEO_STREAM_TOKEN_PLACEHOLDER) {
+        return Some(invalid_error("{token} is not allowed in the host"));
+    }
+    match url::Url::parse(url) {
+        Ok(url) if url.host_str().is_none_or(str::is_empty) => {
+            Some(invalid_error("The host is missing"))
+        }
+        Ok(url) if !url.username().is_empty() || url.password().is_some() => Some(invalid_error(
+            "User name and password are not allowed in the URL, use the auth option",
+        )),
+        Ok(_) => None,
+        Err(_) => Some(invalid_error("Invalid URL")),
+    }
+}
+
+fn is_rtsp_url(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("rtsp") || scheme.eq_ignore_ascii_case("rtsps")
+    })
+}
+
+/// The placeholder is replaced in the path and the query, not in the fragment.
+fn has_token_placeholder(url: &str) -> bool {
+    url.split('#')
+        .next()
+        .is_some_and(|url| url.contains(VIDEO_STREAM_TOKEN_PLACEHOLDER))
+}
+
+fn is_video_stream_header_name(name: &str) -> bool {
+    REGEX_HTTP_HEADER_NAME.is_match(name)
+        && validate_webview_header_name(name).is_ok()
+        && !VIDEO_STREAM_FORBIDDEN_HEADER_NAMES.contains(&name.to_ascii_lowercase().as_str())
+}
+
+/// Visible ASCII characters, spaces and tabs, without a space or a tab at the start or the end.
+fn is_header_value(value: &str) -> bool {
+    value.chars().all(|c| c == '\t' || (' '..='~').contains(&c))
+        && !value.starts_with([' ', '\t'])
+        && !value.ends_with([' ', '\t'])
+}
+
+/// A character of the path or the query of a URL (RFC 3986), including `%`.
+fn is_url_character(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "-._~:/?@!$&'()*+,;=%".contains(c)
+}
+
+fn invalid_error(message: &'static str) -> ValidationError {
+    ValidationError::new("invalid").with_message(message.into())
+}
+
+fn range_error(min: u32, max: u32) -> ValidationError {
+    let mut error =
+        ValidationError::new("range").with_message(format!("Invalid value: {min}..{max}").into());
+    error.add_param("min".into(), &min);
+    error.add_param("max".into(), &max);
+    error
+}
+
+fn length_error(min: usize, max: usize) -> ValidationError {
+    let mut error = ValidationError::new("length")
+        .with_message(format!("Invalid length (min = {min}, max = {max})").into());
+    error.add_param("min".into(), &min);
+    error.add_param("max".into(), &max);
+    error
+}
+
+pub(crate) fn errors_to_result(errors: ValidationErrors) -> Result<(), ValidationErrors> {
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+/// An address for the `Debug` output: only scheme, host and port. The path and the query can
+/// contain a token.
+pub(crate) fn url_for_debug(url: &str) -> String {
+    match url::Url::parse(url) {
+        Ok(url) => {
+            let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+            format!(
+                "{}://{}{port}/***",
+                url.scheme(),
+                url.host_str().unwrap_or_default()
+            )
+        }
+        Err(_) => "***".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{AudioConfiguration, MediaPlayerCommand, MediaPlayerFeature, SampleFormat};
@@ -3069,5 +3661,514 @@ mod tests {
         assert!(container.validate().is_ok());
         container.items = Some(vec![item("1".into()), item(max + "a")]);
         assert!(container.validate().is_err());
+    }
+
+    /// The errors as `field: code`, with the path of nested fields, sorted.
+    fn error_codes(result: Result<(), validator::ValidationErrors>) -> Vec<String> {
+        fn collect(errors: &validator::ValidationErrors, path: &str, codes: &mut Vec<String>) {
+            use validator::ValidationErrorsKind;
+
+            for (field, kind) in errors.errors() {
+                match kind {
+                    ValidationErrorsKind::Struct(errors) => {
+                        collect(errors, &format!("{path}{field}."), codes)
+                    }
+                    ValidationErrorsKind::List(_) => panic!("no lists in video stream options"),
+                    ValidationErrorsKind::Field(errors) => {
+                        codes.extend(errors.iter().map(|e| format!("{path}{field}: {}", e.code)))
+                    }
+                }
+            }
+        }
+
+        let mut codes = Vec::new();
+        if let Err(errors) = result {
+            collect(&errors, "", &mut codes);
+        }
+        codes.sort();
+        codes
+    }
+
+    #[test]
+    fn video_stream_entity_type_is_video_stream() {
+        use crate::EntityType;
+        use strum::VariantNames;
+
+        assert_eq!("video_stream", EntityType::VideoStream.as_ref());
+        assert_eq!("video_stream", EntityType::VideoStream.to_string());
+        assert_eq!(
+            EntityType::VideoStream,
+            EntityType::from_str("video_stream").unwrap()
+        );
+        assert_eq!(
+            serde_json::json!("video_stream"),
+            serde_json::to_value(EntityType::VideoStream).unwrap()
+        );
+        assert_eq!(
+            EntityType::VideoStream,
+            serde_json::from_value::<EntityType>(serde_json::json!("video_stream")).unwrap()
+        );
+        assert!(EntityType::VARIANTS.contains(&"video_stream"));
+    }
+
+    #[test]
+    fn video_stream_enums_are_snake_case() {
+        use crate::{
+            VideoStreamAttribute, VideoStreamAudio, VideoStreamAuthType, VideoStreamCommand,
+            VideoStreamFeature, VideoStreamFit, VideoStreamOptionField, VideoStreamType,
+        };
+        use strum::VariantNames;
+
+        assert!(VideoStreamFeature::VARIANTS.is_empty());
+        assert_eq!(&["state"], VideoStreamAttribute::VARIANTS);
+        assert_eq!(&["open", "close"], VideoStreamCommand::VARIANTS);
+        assert_eq!(
+            &[
+                "url",
+                "type",
+                "snapshot_url",
+                "snapshot_interval",
+                "auth",
+                "tls",
+                "audio",
+                "fit",
+                "landscape",
+                "keep_awake"
+            ],
+            VideoStreamOptionField::VARIANTS
+        );
+        assert_eq!(
+            &["auto", "hls", "mjpeg", "snapshot"],
+            VideoStreamType::VARIANTS
+        );
+        assert_eq!(VideoStreamType::Auto, VideoStreamType::default());
+        assert_eq!(
+            &["none", "basic", "bearer", "header", "url"],
+            VideoStreamAuthType::VARIANTS
+        );
+        assert_eq!(VideoStreamAuthType::None, VideoStreamAuthType::default());
+        assert_eq!(&["muted", "on", "off"], VideoStreamAudio::VARIANTS);
+        assert_eq!(VideoStreamAudio::Muted, VideoStreamAudio::default());
+        assert_eq!(&["contain", "cover"], VideoStreamFit::VARIANTS);
+        assert_eq!(VideoStreamFit::Contain, VideoStreamFit::default());
+    }
+
+    #[test]
+    fn video_stream_options_round_trip() {
+        use crate::VideoStreamEntityOptions;
+
+        let examples = [
+            // integration driver with an address on demand and all defaults
+            serde_json::json!({}),
+            // integration driver: address on demand, still picture with a bearer token
+            serde_json::json!({
+                "snapshot_url": "http://192.168.1.5:8123/api/camera_proxy/camera.garage",
+                "auth": { "type": "bearer", "token": "eyJhbGciOiJIUzI1NiJ9.example.token" }
+            }),
+            // Core-API response: secret value replaced by the has_* flag
+            serde_json::json!({
+                "url": "rtsp://192.168.1.20:554/sub",
+                "auth": { "type": "basic", "username": "viewer", "has_password": true },
+                "snapshot_url": "http://192.168.1.20/snapshot.jpg",
+                "audio": "on"
+            }),
+            // all options
+            serde_json::json!({
+                "url": "rtsps://192.168.1.1:7441/{token}",
+                "type": "auto",
+                "snapshot_url": "https://192.168.1.1/snapshot?key={token}",
+                "snapshot_interval": 60,
+                "auth": { "type": "url", "token": "aBcDeF123456" },
+                "tls": {
+                    "certificate_sha256": "3F:A9:12:5C:77:0B:E4:21:9D:6A:C8:0F:41:B2:93:EE:58:17:0C:D4:2A:9B:61:F0:7E:3C:88:15:A6:D2:4B:C9",
+                    "allow_invalid_certificate": false
+                },
+                "audio": "off",
+                "fit": "cover",
+                "landscape": true,
+                "keep_awake": 0
+            }),
+        ];
+
+        for json in examples {
+            let options: VideoStreamEntityOptions =
+                serde_json::from_value(json.clone()).expect("Invalid video stream options");
+            assert_eq!(
+                Vec::<String>::new(),
+                error_codes(options.validate()),
+                "{json}"
+            );
+            assert_eq!(json, serde_json::to_value(&options).unwrap());
+        }
+    }
+
+    #[test]
+    fn video_stream_options_valid_edge_cases() {
+        use crate::VideoStreamEntityOptions;
+
+        for json in [
+            serde_json::json!({ "url": "rtsp://a" }),
+            serde_json::json!({ "url": "RTSPS://Camera.home.arpa/Live" }),
+            serde_json::json!({ "url": "HTTP://[::1]:8080/stream?a=b#c" }),
+            serde_json::json!({ "url": format!("http://a/{}", "a".repeat(2039)) }),
+            serde_json::json!({ "url": "rtsp://a/", "snapshot_url": "" }),
+            serde_json::json!({ "url": "rtsp://a/", "snapshot_interval": 1 }),
+            serde_json::json!({ "url": "rtsp://a/", "snapshot_interval": 3600 }),
+            serde_json::json!({ "url": "rtsp://a/", "keep_awake": 3600 }),
+            serde_json::json!({ "url": "rtsp://a/", "auth": { "type": "none" } }),
+            // the server may accept an empty password
+            serde_json::json!({ "url": "rtsp://a/", "auth": { "type": "basic", "username": "a" } }),
+            serde_json::json!({ "url": "http://a/", "auth": { "type": "header", "header_name": "Authorization", "header_value": "Token abc" } }),
+            // the header is only sent for the still picture, the address comes on demand
+            serde_json::json!({ "snapshot_url": "http://a/", "auth": { "type": "header", "header_name": "X-Key", "header_value": "abc" } }),
+            serde_json::json!({ "url": "rtsp://a/s?key={token}", "auth": { "type": "url", "token": "a%20b/c?d=e&f" } }),
+            // one address with the placeholder is enough
+            serde_json::json!({ "url": "rtsp://a/", "snapshot_url": "http://a/{token}", "auth": { "type": "url" } }),
+            serde_json::json!({ "snapshot_url": "http://a/{token}", "auth": { "type": "url" } }),
+            serde_json::json!({ "url": "rtsps://a/", "tls": {} }),
+            serde_json::json!({ "url": "rtsps://a/", "tls": { "certificate_sha256": "3fa9125c770be4219d6ac80f41b293ee58170cd42a9b61f07e3c8815a6d24bc9" } }),
+        ] {
+            let options: VideoStreamEntityOptions =
+                serde_json::from_value(json.clone()).expect("Invalid video stream options");
+            assert_eq!(
+                Vec::<String>::new(),
+                error_codes(options.validate()),
+                "{json}"
+            );
+        }
+    }
+
+    #[test]
+    fn video_stream_options_validation_errors() {
+        use crate::VideoStreamEntityOptions;
+
+        for (json, errors) in [
+            // URL scheme and form
+            (
+                serde_json::json!({ "url": "file:///etc/passwd" }),
+                vec!["url: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "rtmp://a/live" }),
+                vec!["url: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "rtsp:/a/live" }),
+                vec!["url: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "rtsp:///live" }),
+                vec!["url: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "https://" }),
+                vec!["url: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "rtsp://a:port/" }),
+                vec!["url: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "rtsp://a/\r\nX-Key: b" }),
+                vec!["url: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": " rtsp://a/live" }),
+                vec!["url: invalid"],
+            ),
+            (serde_json::json!({ "url": "" }), vec!["url: length"]),
+            (
+                serde_json::json!({ "url": format!("http://a/{}", "a".repeat(2040)) }),
+                vec!["url: length"],
+            ),
+            // user name or password in the URL
+            (
+                serde_json::json!({ "url": "rtsp://user:secret@a/live" }),
+                vec!["url: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "http://user@a/live" }),
+                vec!["url: invalid"],
+            ),
+            // still picture
+            (
+                serde_json::json!({ "snapshot_url": "rtsp://a/live" }),
+                vec!["snapshot_url: invalid"],
+            ),
+            (
+                serde_json::json!({ "snapshot_url": "/snapshot.jpg" }),
+                vec!["snapshot_url: invalid"],
+            ),
+            (
+                serde_json::json!({ "snapshot_url": "http://user:secret@a/" }),
+                vec!["snapshot_url: invalid"],
+            ),
+            (
+                serde_json::json!({ "snapshot_interval": 0 }),
+                vec!["snapshot_interval: range"],
+            ),
+            (
+                serde_json::json!({ "snapshot_interval": 3601 }),
+                vec!["snapshot_interval: range"],
+            ),
+            (
+                serde_json::json!({ "keep_awake": 3601 }),
+                vec!["keep_awake: range"],
+            ),
+            // basic without a user name
+            (
+                serde_json::json!({ "url": "rtsp://a/", "auth": { "type": "basic", "password": "b" } }),
+                vec!["auth.username: required"],
+            ),
+            (
+                serde_json::json!({ "url": "rtsp://a/", "auth": { "type": "basic", "username": "" } }),
+                vec!["auth.username: required"],
+            ),
+            // request header with an RTSP address
+            (
+                serde_json::json!({ "url": "rtsp://a/", "auth": { "type": "bearer", "token": "b" } }),
+                vec!["auth.type: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "RTSPS://a/", "auth": { "type": "header", "header_name": "X-Key" } }),
+                vec!["auth.type: invalid"],
+            ),
+            // token placeholder
+            (
+                serde_json::json!({ "url": "rtsp://a/", "auth": { "type": "url", "token": "b" } }),
+                vec!["url: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "rtsp://a/#{token}", "auth": { "type": "url" } }),
+                vec!["url: invalid"],
+            ),
+            (
+                serde_json::json!({ "snapshot_url": "http://a/", "auth": { "type": "url" } }),
+                vec!["snapshot_url: invalid"],
+            ),
+            (
+                serde_json::json!({ "auth": { "type": "url" } }),
+                vec!["url: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "rtsp://{token}.a/", "auth": { "type": "url" } }),
+                vec!["url: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "http://a/", "snapshot_url": "http://{token}/{token}", "auth": { "type": "url" } }),
+                vec!["snapshot_url: invalid"],
+            ),
+            // characters and lengths of the credentials
+            (
+                serde_json::json!({ "url": "rtsp://a/{token}", "auth": { "type": "url", "token": "a b" } }),
+                vec!["auth.token: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "rtsp://a/{token}", "auth": { "type": "url", "token": "a#b" } }),
+                vec!["auth.token: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "http://a/", "auth": { "type": "bearer", "token": "a\r\nX-Key: b" } }),
+                vec!["auth.token: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "http://a/", "auth": { "type": "bearer", "token": " a" } }),
+                vec!["auth.token: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "http://a/", "auth": { "type": "header", "header_name": "X-Key", "header_value": "ü" } }),
+                vec!["auth.header_value: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "http://a/", "auth": { "type": "header", "header_name": "" } }),
+                vec!["auth.header_name: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "http://a/", "auth": { "type": "header", "header_name": "X Key" } }),
+                vec!["auth.header_name: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "http://a/", "auth": { "type": "header", "header_name": "Host" } }),
+                vec!["auth.header_name: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "http://a/", "auth": { "type": "header", "header_name": "User-Agent" } }),
+                vec!["auth.header_name: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "http://a/", "auth": { "type": "header", "header_name": "Sec-Fetch-Mode" } }),
+                vec!["auth.header_name: invalid"],
+            ),
+            (
+                serde_json::json!({ "url": "http://a/", "auth": { "type": "header", "header_name": "a".repeat(65) } }),
+                vec!["auth.header_name: length"],
+            ),
+            (
+                serde_json::json!({ "url": "http://a/", "auth": { "type": "basic", "username": "a".repeat(257), "password": "a".repeat(257) } }),
+                vec!["auth.password: length", "auth.username: length"],
+            ),
+            (
+                serde_json::json!({ "url": "http://a/", "auth": { "type": "bearer", "token": "a".repeat(4097) } }),
+                vec!["auth.token: length"],
+            ),
+            (
+                serde_json::json!({ "url": "http://a/", "auth": { "type": "header", "header_name": "X-Key", "header_value": "a".repeat(4097) } }),
+                vec!["auth.header_value: length"],
+            ),
+            // certificate
+            (
+                serde_json::json!({ "url": "rtsps://a/", "tls": { "certificate_sha256": "3F:A9" } }),
+                vec!["tls.certificate_sha256: invalid"],
+            ),
+            // every error is reported
+            (
+                serde_json::json!({ "url": "rtsp://b:c@a/", "auth": { "type": "bearer", "token": "\n" }, "tls": { "certificate_sha256": "" }, "keep_awake": 9999 }),
+                vec![
+                    "auth.token: invalid",
+                    "auth.type: invalid",
+                    "keep_awake: range",
+                    "tls.certificate_sha256: invalid",
+                    "url: invalid",
+                ],
+            ),
+        ] {
+            let options: VideoStreamEntityOptions =
+                serde_json::from_value(json.clone()).expect("Invalid video stream options");
+            assert_eq!(errors, error_codes(options.validate()), "{json}");
+        }
+    }
+
+    #[test]
+    fn video_stream_range_errors_have_the_limits() {
+        use crate::VideoStreamEntityOptions;
+
+        let options = VideoStreamEntityOptions {
+            snapshot_interval: Some(0),
+            keep_awake: Some(3601),
+            ..VideoStreamEntityOptions::new("rtsp://a/")
+        };
+        let errors = options.validate().unwrap_err();
+        for (field, min) in [("snapshot_interval", 1), ("keep_awake", 0)] {
+            let error = &errors.field_errors()[field][0];
+            assert_eq!(serde_json::json!(min), error.params["min"], "{field}");
+            assert_eq!(serde_json::json!(3600), error.params["max"], "{field}");
+        }
+    }
+
+    #[test]
+    fn video_stream_options_refuse_unknown_values() {
+        use crate::{VideoStreamAuth, VideoStreamEntityOptions};
+
+        for json in [
+            serde_json::json!({ "type": "dash" }),
+            serde_json::json!({ "audio": "loud" }),
+            serde_json::json!({ "audio": true }),
+            serde_json::json!({ "fit": "fill" }),
+            serde_json::json!({ "landscape": 1 }),
+            serde_json::json!({ "keep_awake": -1 }),
+            serde_json::json!({ "auth": { "type": "digest" } }),
+            serde_json::json!({ "auth": { "token": "abc" } }),
+        ] {
+            let res = serde_json::from_value::<VideoStreamEntityOptions>(json.clone());
+            assert!(res.is_err(), "{json} should fail: {res:?}");
+        }
+        let res = serde_json::from_value::<VideoStreamAuth>(serde_json::json!({ "token": "abc" }));
+        assert!(res.is_err(), "Missing auth type should fail: {res:?}");
+    }
+
+    #[test]
+    fn video_stream_secrets_are_not_in_debug_output_and_errors() {
+        use crate::VideoStreamEntityOptions;
+
+        let options = |json: serde_json::Value| -> VideoStreamEntityOptions {
+            serde_json::from_value(json).expect("Invalid video stream options")
+        };
+        let debug = format!(
+            "{:?}",
+            options(serde_json::json!({
+                "url": "rtsp://user:S3cret@camera:7441/S3cret?key=S3cret",
+                "snapshot_url": "http://camera/S3cret",
+                "auth": {
+                    "type": "basic",
+                    "username": "viewer",
+                    "password": "S3cret",
+                    "token": "S3cret",
+                    "header_value": "S3cret"
+                }
+            }))
+        );
+        assert!(!debug.contains("S3cret"), "{debug}");
+        assert!(debug.contains("rtsp://camera:7441/***"), "{debug}");
+        assert!(debug.contains("viewer"), "{debug}");
+        assert_eq!(3, debug.matches("Some(\"***\")").count(), "{debug}");
+
+        // invalid values: too long, or with characters which are not allowed
+        for secret in ["S3cret\n".to_string(), "S3cret".repeat(700)] {
+            for auth_type in ["basic", "bearer", "header", "url"] {
+                let errors = options(serde_json::json!({
+                    "url": format!("rtsp://user:{secret}@camera/{secret}"),
+                    "snapshot_url": format!("ftp://camera/{secret}"),
+                    "auth": {
+                        "type": auth_type,
+                        "password": secret,
+                        "token": secret,
+                        "header_value": secret
+                    }
+                }))
+                .validate()
+                .expect_err("invalid options");
+                assert!(!format!("{errors:?}").contains("S3cret"), "{errors:?}");
+                assert!(!errors.to_string().contains("S3cret"), "{errors}");
+            }
+        }
+    }
+
+    #[test]
+    fn video_stream_user_options() {
+        use crate::{VideoStreamAudio, VideoStreamFit, VideoStreamUserOptions};
+
+        let json = serde_json::json!({
+            "audio": "off", "fit": "cover", "landscape": true, "keep_awake": 3600
+        });
+        let user: VideoStreamUserOptions = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(Some(VideoStreamAudio::Off), user.audio);
+        assert_eq!(Some(VideoStreamFit::Cover), user.fit);
+        assert!(user.validate().is_ok());
+        assert_eq!(json, serde_json::to_value(&user).unwrap());
+
+        let user: VideoStreamUserOptions =
+            serde_json::from_value(serde_json::json!({ "keep_awake": 3601 })).unwrap();
+        assert_eq!(vec!["keep_awake: range"], error_codes(user.validate()));
+
+        // every other option belongs to the integration driver
+        for option in ["url", "type", "snapshot_url", "auth", "tls", "zoom"] {
+            let res = serde_json::from_value::<VideoStreamUserOptions>(
+                serde_json::json!({ option: null }),
+            );
+            assert!(res.is_err(), "{option} should fail: {res:?}");
+        }
+    }
+
+    #[test]
+    fn video_stream_open_params() {
+        use crate::VideoStreamOpenParams;
+
+        for (json, valid) in [
+            (serde_json::json!({}), true),
+            (serde_json::json!({ "duration": 4 }), false),
+            (serde_json::json!({ "duration": 5 }), true),
+            (serde_json::json!({ "duration": 3600 }), true),
+            (serde_json::json!({ "duration": 3601 }), false),
+        ] {
+            let params: VideoStreamOpenParams = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(valid, params.validate().is_ok(), "{json}");
+            assert_eq!(json, serde_json::to_value(&params).unwrap());
+        }
+        for duration in [serde_json::json!("30"), serde_json::json!(-5)] {
+            let res = serde_json::from_value::<VideoStreamOpenParams>(
+                serde_json::json!({ "duration": duration }),
+            );
+            assert!(res.is_err(), "{duration} should fail: {res:?}");
+        }
     }
 }
